@@ -31,6 +31,9 @@ def initialize_database():
             mac TEXT NOT NULL DEFAULT '',
             interface TEXT NOT NULL DEFAULT '',
             state TEXT NOT NULL DEFAULT 'UNKNOWN',
+            hostname TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            lease_expires TEXT NOT NULL DEFAULT '',
             first_seen TEXT NOT NULL,
             last_seen TEXT NOT NULL,
             UNIQUE(ip, mac, interface)
@@ -88,24 +91,53 @@ def initialize_database():
             notes TEXT DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_bandwidth_status ON bandwidth_policies(status);
+        CREATE TABLE IF NOT EXISTS bandwidth_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT NOT NULL,
+            interface TEXT NOT NULL,
+            client_ip TEXT NOT NULL,
+            upload_bytes INTEGER NOT NULL DEFAULT 0,
+            download_bytes INTEGER NOT NULL DEFAULT 0,
+            upload_mbps REAL NOT NULL DEFAULT 0,
+            download_mbps REAL NOT NULL DEFAULT 0,
+            total_mbps REAL NOT NULL DEFAULT 0,
+            packets INTEGER NOT NULL DEFAULT 0,
+            window_seconds REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_bandwidth_samples_ip_time
+            ON bandwidth_samples(client_ip, timestamp);
         """)
+        # Upgrade databases created by earlier project versions without deleting data.
+        device_columns = {row[1] for row in db.execute("PRAGMA table_info(devices)")}
+        for column, definition in (("hostname", "TEXT NOT NULL DEFAULT ''"),
+                                   ("source", "TEXT NOT NULL DEFAULT ''"),
+                                   ("lease_expires", "TEXT NOT NULL DEFAULT ''")):
+            if column not in device_columns:
+                db.execute(f"ALTER TABLE devices ADD COLUMN {column} {definition}")
 
 
 def save_devices(devices):
+    """Insert or refresh discovered devices without overwriting first_seen."""
     with get_connection() as db:
-        for d in devices:
-            ip = str(d.get("ip", ""))
-            mac = (d.get("mac") or "").lower().replace("-", ":")
-            interface = d.get("interface") or ""
-            seen = d.get("discovered_at") or d.get("last_seen") or d.get("first_seen")
+        for device in devices:
+            ip = str(device.get("ip", "")).strip()
+            mac = str(device.get("mac") or "").lower().replace("-", ":").strip()
+            interface = str(device.get("interface") or "").strip()
+            seen = device.get("discovered_at") or device.get("last_seen") or device.get("first_seen")
             if not ip or not seen:
                 continue
             db.execute("""
-                INSERT INTO devices(ip, mac, interface, state, first_seen, last_seen)
-                VALUES(?,?,?,?,?,?)
+                INSERT INTO devices(ip, mac, interface, state, hostname, source, lease_expires, first_seen, last_seen)
+                VALUES(?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(ip, mac, interface) DO UPDATE SET
-                    state=excluded.state, last_seen=excluded.last_seen
-            """, (ip, mac, interface, d.get("state", "UNKNOWN"), seen, seen))
+                    state=excluded.state,
+                    hostname=CASE WHEN excluded.hostname <> '' THEN excluded.hostname ELSE devices.hostname END,
+                    source=excluded.source,
+                    lease_expires=excluded.lease_expires,
+                    last_seen=excluded.last_seen
+            """, (ip, mac, interface, device.get("state", "UNKNOWN"),
+                  device.get("hostname", ""), device.get("source", ""),
+                  device.get("lease_expires", ""), seen, seen))
 
 
 def get_all_devices():
@@ -183,3 +215,26 @@ def update_bandwidth_policy_status(policy_id, status):
         else:
             db.execute("UPDATE bandwidth_policies SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                        (status, int(policy_id)))
+
+
+def save_bandwidth_samples(samples):
+    """Persist bounded per-client bandwidth measurements."""
+    if not samples:
+        return 0
+    with get_connection() as db:
+        db.executemany("""INSERT INTO bandwidth_samples
+            (timestamp, interface, client_ip, upload_bytes, download_bytes,
+             upload_mbps, download_mbps, total_mbps, packets, window_seconds)
+            VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            [(row["timestamp"], row["interface"], row["client_ip"],
+              int(row["upload_bytes"]), int(row["download_bytes"]),
+              float(row["upload_mbps"]), float(row["download_mbps"]),
+              float(row["total_mbps"]), int(row["packets"]),
+              float(row["window_seconds"])) for row in samples])
+    return len(samples)
+
+
+def get_bandwidth_samples(limit=500):
+    with get_connection() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT * FROM bandwidth_samples ORDER BY id DESC LIMIT ?", (int(limit),))]

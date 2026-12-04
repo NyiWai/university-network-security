@@ -1,639 +1,229 @@
-# University Network Security Monitoring and Access Control System
+# University Network Security Monitoring Lab
 
-A cross-platform Python/Streamlit academic prototype for authorized network discovery, device inventory, application-level allow-list management, packet metadata capture, Suricata alert import, rule/Isolation Forest demonstrations, and bandwidth-policy management.
+A Python/Streamlit prototype for an **authorized, small network lab**. The current build supports local device inventory, bounded packet-metadata capture, short-window per-client IPv4 bandwidth measurement, alert records, a synthetic AI demonstration, Suricata EVE import, and bandwidth-policy review.
 
-> **Maturity:** Academic prototype. The current release demonstrates management workflows and selected integrations. It is not a production NAC, firewall manager, or traffic shaper. Features described as future implementation are not currently active.
+> **Deployment status:** This is a lab prototype, not a production university network controller. It does not currently enforce Wi-Fi admission control or apply real bandwidth limits. Do not describe preview-only controls as active enforcement.
 
-## Contents
+## What works in this build
 
-1. [Overview](#1-overview)
-2. [Features and status](#2-features-and-status)
-3. [Architecture](#3-architecture)
-4. [Technology and structure](#4-technology-and-structure)
-5. [Installation](#5-installation)
-6. [Dashboard usage](#6-dashboard-usage)
-7. [How modules work](#7-how-modules-work)
-8. [Real-world deployment: required connections](#8-real-world-deployment-required-connections)
-9. [Implementation roadmap](#9-implementation-roadmap)
-10. [Bandwidth management in depth](#10-bandwidth-management-in-depth)
-11. [Suricata integration](#11-suricata-integration)
-12. [Database, testing and validation](#12-database-testing-and-validation)
-13. [Security and operational safety](#13-security-and-operational-safety)
-14. [Troubleshooting](#14-troubleshooting)
-15. [Limitations and future work](#15-limitations-and-future-work)
-16. [Contributing and license](#16-contributing-and-license)
+| Area | Current behavior |
+|---|---|
+| Device inventory | Linux neighbor table + current NetworkManager DHCP leases; Windows ARP table |
+| Active discovery | Optional Scapy ARP scan, private IPv4 subnets up to 256 addresses |
+| Per-device bandwidth | Bounded 3–30 second IPv4 packet-metadata measurement on a selected interface; upload/download estimates by client IP |
+| Threshold alerts | Creates an alert record when a measured upload or download rate reaches the configured threshold in that window |
+| Packet monitoring | Bounded IPv4 metadata capture; no payload storage |
+| Access control | Application allow-list and decision history only; does not block a Wi-Fi client |
+| AI detection | Synthetic scenarios and synthetic Isolation Forest baseline; not validated against real university traffic |
+| Suricata | Imports alert events from an existing EVE JSON file; Suricata is installed/configured separately |
+| Bandwidth policy | Validate, approve, preview, cancel/rollback the database record; no OS traffic-shaping command is applied |
+| Firewall | nftables ruleset preview only; does not change the host firewall |
 
----
+## Lab topology
 
-## 1. Overview
-
-University networks connect students, lecturers, staff, servers, printers, access points, and personal devices. Administrators need visibility into devices, security events, and shared network-resource usage.
-
-This project provides a centralized dashboard for an authorized lab or prototype deployment. It demonstrates:
-
-- Network-interface and neighbor-table discovery.
-- Device inventory.
-- Application-level MAC allow-list records.
-- Bounded packet-metadata capture without payload storage.
-- Suricata EVE JSON alert import.
-- Rule-based and Isolation Forest anomaly-detection demonstrations.
-- Security-event review and CSV export.
-- Firewall ruleset preview.
-- Bandwidth-policy creation, validation, approval, status tracking, and command preview.
-
-The application targets Windows and Linux, with shared Python logic and OS-specific adapters where appropriate.
-
-## 2. Features and status
-
-| Module | Current behavior | Status |
-|---|---|---|
-| Overview | Platform, interface, device, and alert summary | Implemented |
-| Device discovery | Neighbor table (`ip neigh`, `arp -a`) and bounded Scapy ARP scan | Implemented; authorized subnet/permissions required |
-| Device inventory | Stores discovered records in SQLite | Implemented |
-| Access control | MAC validation, allow-list records, lookup, revoke, history | Application-level only; no network enforcement |
-| Monitoring | Bounded packet metadata capture; no payload storage | Implemented; permissions and capture support required |
-| Suricata | Imports EVE JSON alerts | Implemented; Suricata installed separately |
-| AI detection | Synthetic scenarios, rules, Isolation Forest baseline | Demonstration using synthetic data |
-| Alerts/reports | Event review/status and CSV export | Implemented |
-| System | Platform information and firewall preview/validation | Preview/inspection only |
-| Bandwidth | Policy validation, approval, lifecycle, Linux `tc` and Windows QoS previews | Preview-only; does not change speed |
-
-**Do not confuse a dashboard record with an enforced network control.** An allow-list record does not make a switch/router reject a device; a firewall preview does not install a rule; an approved bandwidth record does not mean traffic is shaped. An anomaly alert is not proof of an attack.
-
-## 3. Architecture
-
-### Current prototype
+For the Kali laptop setup used in the demonstration:
 
 ```text
-                  Administrator
-                        |
-                        v
-              +-------------------+
-              | Streamlit app.py  |
-              +---------+---------+
-                        |
-        +---------------+----------------+
-        |               |                |
-        v               v                v
-   Discovery        Monitoring        Detection
-   ARP/Neighbor     Scapy/EVE          Rules + ML
-        |               |                |
-        +---------------+----------------+
-                        |
-                        v
-                 SQLite database
-          inventory / events / policies
+Existing authorized Wi-Fi / Internet
+              |
+        TP-Link adapter
+          wlan1 (STA)
+              |
+       +--------------+
+       | Kali laptop  |  Streamlit dashboard :8501
+       | gateway host |
+       +--------------+
+              |
+       Internal Wi-Fi adapter
+          wlan0 (AP)
+       10.42.0.1/24
+              |
+    University-Network-Lab
+       /      |      \
+    Phone   Phone   Test laptop
 ```
 
-### Intended real-world architecture
+The laptop is a Wi-Fi client on the upstream network and an access point for the isolated lab subnet. It can route/NAT client traffic if NetworkManager sharing and the upstream network permit it. Campus/dormitory networks may prohibit connection sharing or block downstream traffic. Obtain permission before sharing that connection; use a dedicated travel router or isolated lab uplink if policy does not allow it.
 
-```text
-Admin Browser --HTTPS/MFA--> Dashboard + API
-                                  |
-                      +-----------+-----------+
-                      |                       |
-                 Policy service          Event service
-              validate/approve/audit    normalize/correlate
-                      |                       ^
-                      v                       |
-                Policy database          Event database
-                      |
-            authenticated, scoped job
-                      v
-              Gateway agent / vendor API
-                      |
-                      v
-             Router / Firewall / Gateway
-                      |
-                Managed clients
+The known test addresses from the supplied Kali session were `wlan1 = 10.9.8.220` and `wlan0 = 10.42.0.1`. Addresses can change; verify them on each run.
 
-Switch SPAN/TAP --> Suricata sensor --> Alert ingestion --> Event store
-DHCP/AP/Switch API ------------------> Inventory ingestion
-```
+## Requirements
 
-This target architecture is **not** implemented by the current prototype. It requires authentication, an API, a gateway agent or supported vendor API, durable audit records, and integration testing.
+- Python 3.11+
+- Kali Linux or another supported Linux distribution; Windows can run the dashboard, but the current live per-client capture workflow is intended for Linux/Scapy lab testing
+- NetworkManager for the documented Kali hotspot workflow
+- Two independent Wi-Fi radios for simultaneous upstream-client and hotspot-AP operation (your current setup uses TP-Link `wlan1` and internal `wlan0`)
+- Root/capture privileges for Scapy packet capture
 
-Design principles:
-- Separate the dashboard/control plane from the packet-forwarding data plane.
-- Keep sensors separate from privileged enforcement where possible.
-- Use least privilege; do not run the entire Streamlit server as root/Administrator.
-- Require approval for disruptive changes.
-- Read back and verify applied configuration.
-- Fail safely and provide tested rollback.
-- Audit who requested, approved, applied, and reverted every change.
+## Install
 
-## 4. Technology and structure
-
-**Stack:** Python 3.11+, Streamlit, Pandas, NumPy, Plotly, scikit-learn, Scapy, psutil, Suricata EVE JSON, SQLite, `unittest`.
-
-```text
-university-network-security/
-├── app.py
-├── requirements.txt
-├── README.md
-├── .env.example
-├── .gitignore
-├── adapters/
-│   ├── access_control.py
-│   ├── bandwidth.py
-│   ├── linux/
-│   │   ├── firewall.py
-│   │   └── hotspot.py
-│   └── windows/
-│       ├── firewall.py
-│       └── hotspot.py
-├── core/
-│   ├── database.py
-│   └── platform_detector.py
-├── discovery/
-├── detector/
-├── monitoring/
-└── tests/
-```
-
-## 5. Installation
-
-### Kali Linux / Debian-based Linux
+From the repository root (the folder containing `app.py`):
 
 ```bash
 sudo apt update
-sudo apt install -y git python3 python3-venv python3-pip
-
-git clone https://github.com/YOUR_USERNAME/university-network-security.git
-cd university-network-security
-
+sudo apt install -y python3 python3-venv python3-pip iw network-manager iproute2 tcpdump libcap2-bin
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-
-python -m streamlit run app.py
 ```
 
-Open `http://localhost:8501`.
+## Start the Kali hotspot
 
-### Windows 10/11
-
-Install Python 3.11+, Git, and Npcap if needed. In PowerShell:
-
-```powershell
-git clone https://github.com/YOUR_USERNAME/university-network-security.git
-cd university-network-security
-
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m streamlit run app.py
-```
-
-If PowerShell blocks activation:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\.venv\Scripts\Activate.ps1
-```
-
-Stop Streamlit with `Ctrl+C`. The application initializes its SQLite database automatically.
-
-**Privilege guidance:** Do not run the entire Streamlit server as root/Administrator just because packet capture may need extra permissions. Prefer a separate sensor process with narrowly scoped privileges.
-
-## 6. Dashboard usage
-
-### Overview
-Review detected platform, interfaces, device totals, and security-event summaries.
-
-### Devices
-Refresh the local neighbor table. If explicitly authorized, run bounded ARP discovery on a private lab subnet (maximum 256 addresses). A neighbor table is not a complete inventory of every device on a switched network.
-
-### Access Control
-Add/check/revoke a test MAC address and review access history. This is an application-level allow-list only. Real enforcement requires a switch, wireless controller, RADIUS/NAC service, or firewall integration. MAC addresses can be spoofed.
-
-### Monitoring & IDS
-Select an interface, choose a bounded capture count, confirm authorization, and capture metadata. Optionally import Suricata EVE JSON. Packet metadata can still reveal sensitive communication patterns.
-
-### AI Detection
-Run synthetic normal, brute-force-like, unusual-transfer, or destination-sweep scenarios. The synthetic baseline is a demonstration, not validated production detection accuracy.
-
-### Alerts & Reports
-Review events, update status, and export CSV.
-
-### System
-Inspect platform information and view firewall configuration previews. Previewing does not apply firewall rules.
-
-### Bandwidth Management
-Create a policy for a private IPv4 target, choose Upload/Download/Both, set the prototype 1–10 Mbps limit, choose interfaces, confirm authorization, create the record, approve it, preview commands, and cancel/rollback the application record.
-
-**The current version does not execute traffic-shaping commands and does not change actual network speed.**
-
-## 7. How modules work
-
-### Discovery
-Linux reads `ip neigh`; Windows reads `arp -a`. Optional active discovery uses Scapy ARP requests on an explicitly selected private IPv4 subnet, capped at 256 addresses. Results depend on VLAN boundaries, wireless isolation, neighbor-cache state, and permissions.
-
-### Access policy
-MAC addresses are normalized and validated, then application allow-list and access-history records are stored in SQLite. This does not configure a switch, AP, RADIUS server, router, or firewall.
-
-### Packet monitoring
-A bounded capture records metadata such as time, interface, source/destination IP, protocol, and packet length. Payloads are not stored. Production monitoring needs explicit scope, retention, access controls, and authorization.
-
-### AI detection
-The Isolation Forest baseline uses synthetic normal data and is combined with rules. Real use requires representative labeled data, versioned features/models, drift monitoring, false-positive review, and measured precision/recall/F1.
-
-## 8. Real-world deployment: required connections
-
-Installing the dashboard on a laptop does not automatically connect it to or control the entire network. Each capability must connect to the component that can observe or enforce it.
-
-### 8.1 Map the actual topology first
-
-Document:
-- Internet/WAN link and router/firewall.
-- Layer-3 gateway and LAN/WAN interfaces.
-- Core/access switches and supported management APIs.
-- Wireless APs/controller and SSIDs.
-- VLANs, subnets, DHCP and DNS services.
-- Authentication service (RADIUS/802.1X, if present).
-- Server networks and critical systems.
-- Monitoring sensor location and available SPAN/TAP ports.
-
-Example topology (illustrative only):
-
-```text
-Internet
-   |
-[Router / Firewall]
-   |
-[Core Switch]-------[Server VLAN]
-   |
-   +---------------[Access Switch]----[Student VLAN]
-   |                                     +-- clients
-   +---------------[Wireless AP]--------[Staff/Guest SSIDs]
-
-[Monitoring Sensor] receives authorized SPAN/TAP traffic
-[Management Server] hosts dashboard and policy API
-```
-
-Do not assume the dashboard host is the gateway. A laptop on the same Wi-Fi cannot shape another client's traffic if that traffic does not pass through the laptop.
-
-### 8.2 Connect each feature to its real source/enforcement point
-
-| Feature | Real component to connect | Required integration |
-|---|---|---|
-| Device discovery | DHCP leases, gateway, switch/AP controller, neighbor table | Read-only vendor API/polling and normalization |
-| Identity | RADIUS/802.1X, DHCP, directory, controller | Correlate user/device identity; don't trust MAC alone |
-| Access control | Wireless controller, managed switch, NAC/RADIUS, firewall | Enforce VLAN/port/SSID or firewall policy |
-| Packet monitoring | Network TAP or switch SPAN/mirror port | Dedicated sensor NIC and approved capture scope |
-| IDS | Suricata sensor | EVE JSON ingestion or event API |
-| Firewall response | Existing firewall/router API or gateway agent | Approved narrow rules, read-back verification |
-| Bandwidth | Router/firewall QoS or Linux gateway | Shape at the actual traffic path |
-| Audit | Central database/log service | Actor, approver, request, result, timestamp, rollback |
-
-The correct API depends on the exact vendor, model, firmware, and enabled features. Obtain the vendor's official API documentation before implementing a connector; do not guess endpoints or commands.
-
-### 8.3 Recommended real deployment roles
-
-1. **Management host:** Streamlit UI and authenticated policy API.
-2. **Database:** SQLite is acceptable for a single-user prototype; consider PostgreSQL for concurrent/multi-user use.
-3. **Monitoring sensor:** receives SPAN/TAP traffic and runs Suricata.
-4. **Gateway/firewall:** remains the actual packet-forwarding and enforcement point.
-5. **Gateway agent or vendor API connector:** receives authenticated, approved, narrowly scoped policy jobs.
-6. **Identity source:** optional DHCP, RADIUS/802.1X, directory, switch, or wireless-controller integration.
-
-For a small lab, some roles can share hardware, but privileged enforcement should remain isolated from the web UI.
-
-### 8.4 Secure data flow
-
-```text
-Admin browser --HTTPS/MFA--> Dashboard/API
-                                  |
-                     Policy DB + audit log
-                                  |
-                  authenticated scoped request
-                                  v
-                       Gateway agent/API
-                                  |
-                         Router/firewall
-
-SPAN/TAP --> Suricata sensor --> alert ingestion --> event DB
-DHCP/AP/Switch API -----------> inventory ingestion --> device DB
-```
-
-Recommended controls:
-- Place management services in a restricted management VLAN.
-- Restrict dashboard access to administrator networks or VPN.
-- Use HTTPS, MFA, and role-based access control.
-- Restrict the gateway API/agent to the management service.
-- Use mutual TLS or signed short-lived jobs where supported.
-- Never expose an agent that accepts arbitrary shell commands.
-- Separate sensor and management interfaces where possible.
-
-### 8.5 Information required before vendor integration
-
-Collect this before writing integration code:
-
-| Item | Record |
-|---|---|
-| Router/firewall | Vendor, exact model, firmware |
-| Switches | Vendor, model, firmware, API capability |
-| AP/controller | Model, management mode, firmware |
-| Gateway | IP, LAN/WAN interface names |
-| VLAN/subnets | IDs, CIDRs, gateways |
-| DHCP | Server/source and lease API |
-| Authentication | RADIUS/802.1X, WPA-Enterprise, or PSK |
-| QoS | Per-IP/client/VLAN support and API |
-| API documentation | Official documentation/version |
-| Sensor | SPAN/TAP port and NIC |
-| Authorization | Written scope, approver, maintenance window |
-| Rollback | Tested restore steps and responsible operator |
-
-Without this information, a safe vendor-specific integration cannot be selected.
-
-## 9. Implementation roadmap
-
-Implement in milestones. Do not begin with automatic blocking or traffic shaping.
-
-### Phase 0 — Authorization and network discovery
-1. Obtain written permission and define exact scope.
-2. Identify network owner and change approver.
-3. Draw physical/logical topology.
-4. Record gateway, switches, APs, VLANs, DHCP, DNS, and authentication.
-5. Select an isolated test subnet and test client.
-6. Define success criteria, maintenance window, and rollback owner.
-
-**Deliverable:** approved scope, topology diagram, inventory, test plan.
-
-### Phase 1 — Harden the management application
-1. Add administrator authentication and roles (Viewer, Analyst, Approver, Operator).
-2. Consider PostgreSQL for multi-user operation.
-3. Add schema migrations, backups, structured logs, and audit history.
-4. Add secure session handling, secret management, and input validation.
-5. Deploy behind a reverse proxy with HTTPS.
-6. Do not expose the Streamlit development server directly to the Internet.
-
-**Deliverable:** authenticated dashboard with durable records and audit trail.
-
-### Phase 2 — Connect inventory sources
-1. Choose authoritative sources for device fields.
-2. Create read-only credentials with minimum privileges.
-3. Implement one adapter per vendor/source.
-4. Normalize device ID, MAC, IP, VLAN, switch/AP, first/last seen, source, and confidence.
-5. Deduplicate and handle changing IP addresses.
-6. Record stale data and connector failures.
-7. Test read-only before enabling write operations.
-
-**Deliverable:** refreshed inventory with provenance and last-seen data.
-
-### Phase 3 — Deploy monitoring/IDS
-1. Confirm a SPAN/mirror port or approved TAP and its VLAN scope.
-2. Connect a dedicated sensor NIC.
-3. Install/configure Suricata using documentation for the installed version.
-4. Validate EVE output, ruleset updates, time sync, log rotation, and disk capacity.
-5. Build ingestion with checkpoints, normalization, and deduplication.
-6. Monitor packet drops, sensor uptime, ingestion delay, and disk use.
-7. Tune alerts in a lab and document false positives.
-
-**Deliverable:** authorized sensor feeding normalized IDS events.
-
-### Phase 4 — Implement actual access control
-Choose the mechanism matching the network:
-- Enterprise Wi-Fi: wireless controller + RADIUS/802.1X; prefer authenticated identity and dynamic VLAN/role assignment.
-- Managed wired switch: 802.1X or supported port access controls.
-- Firewall/gateway: address objects/security groups or vendor API policies.
-- Small isolated lab: dedicated gateway with a test-client allow-list.
-
-Implementation sequence:
-1. Map device/user identity; do not treat MAC as secure identity.
-2. Create a draft/disabled policy.
-3. Validate target, scope, expiry, and conflicts.
-4. Require approval.
-5. Apply through supported API or constrained gateway agent.
-6. Read back configuration and verify.
-7. Record actor, timestamp, API result, and resource ID.
-8. Provide tested rollback.
-9. Test recovery through a separate management path.
-
-**Deliverable:** applied and verified policy at the actual enforcement point.
-
-### Phase 5 — Implement actual bandwidth shaping
-1. Confirm target traffic traverses the selected gateway.
-2. Check router QoS support and official API.
-3. For Linux `tc`, identify LAN/WAN egress interfaces and inspect existing qdiscs/classes/filters.
-4. Design upload and download separately.
-5. Use stable identity/reserved DHCP leases; IPs can change.
-6. Implement a gateway-side agent with fixed allowed operations, not arbitrary shell input.
-7. Add approval, idempotency, expiry, read-back verification, and rollback.
-8. Test one isolated client with a conservative limit.
-9. Measure before/after using a controlled test endpoint and repeat trials.
-10. Test gateway restart, agent outage, duplicate request, IP change, and rollback failure.
-
-**Deliverable:** verified per-client rate limit at the gateway/router.
-
-### Phase 6 — Pilot and acceptance
-- Use an isolated pilot VLAN.
-- Compare inventory with authoritative DHCP/controller data.
-- Measure alert ingestion delay and packet drops.
-- Evaluate detection on labeled data.
-- Verify applied policies by reading configuration back.
-- Test rollback and management recovery.
-- Document runbooks, limitations, and training.
-- Obtain sign-off before expanding scope.
-
-**Deliverable:** pilot report and production-readiness decision.
-
-## 10. Bandwidth management in depth
-
-### Current implementation
-
-The current tab supports:
-- Private IPv4 validation (public, loopback, link-local, and multicast rejected).
-- Prototype limit range of 1–10 Mbps.
-- Upload, Download, Both selection.
-- Interface-name validation.
-- SQLite policy records.
-- `PENDING`, `APPROVED`, `PREVIEWED`, and `ROLLED_BACK` states.
-- Linux `tc` and Windows QoS command previews.
-
-**No OS traffic-shaping command is executed. Actual Internet speed is not changed.**
-
-### Why the gateway matters
-
-Traffic shaping only works where the target's packets pass through the shaper.
-
-```text
-Upload:   Client --LAN--> Gateway --WAN--> Internet
-Download: Internet --WAN--> Gateway --LAN--> Client
-```
-
-On a typical routed Linux gateway:
-- Upload shaping is commonly on WAN egress, matching the client source IP.
-- Download shaping toward a LAN client is commonly on LAN egress, matching the client destination IP.
-
-Actual design depends on routing, NAT, VLANs, interfaces, and existing QoS. A Windows laptop on the same Wi-Fi cannot shape a client whose traffic bypasses that laptop.
-
-### Linux `tc` integration design
-
-A future Linux gateway connector may use `tc` queuing disciplines and classifiers; HTB is one possible class-based mechanism.
-
-Before implementing:
-1. Confirm the host is the authorized gateway.
-2. Identify correct egress interfaces.
-3. Inspect existing configuration with `tc -s qdisc show` and `tc -s class show dev INTERFACE`.
-4. Check whether another service manages QoS.
-5. Design dedicated handles/classes that do not conflict.
-6. Match only the intended client and direction.
-7. Save the prior state or prepare a tested rollback.
-8. Apply one lab policy and read back qdisc/class/filter state.
-9. Measure traffic and remove only resources created by that policy.
-
-Do not blindly execute preview commands. Never flush all qdiscs, firewall rules, or Docker-managed networking state.
-
-### Windows integration design
-
-Windows QoS policies can manage traffic originating from the Windows host in supported configurations. A normal Windows laptop is not automatically a transparent gateway for other devices.
-
-For centralized per-client control, use a supported router/firewall QoS API or a dedicated gateway that actually forwards the target's traffic.
-
-### Production policy lifecycle
-
-```text
-DRAFT -> VALIDATED -> PENDING_APPROVAL -> APPROVED
-      -> APPLY_REQUESTED -> APPLIED_AND_VERIFIED
-      -> EXPIRED or ROLLBACK_REQUESTED
-      -> ROLLED_BACK_AND_VERIFIED
-```
-
-Also support `FAILED`, `REJECTED`, and `ROLLBACK_FAILED`. The prototype uses a smaller lifecycle and does not apply/verify OS rules.
-
-### Additional production fields
-
-Policy ID/idempotency key; requester and approver; target identity/MAC/IP/VLAN and identity source; gateway and interface IDs; upload/download rates and direction; creation/approval/application/expiry/rollback times; enforcement resource IDs; apply/verification result; error details; reason/change-ticket reference; audit history.
-
-## 11. Suricata integration
-
-Suricata is an optional external IDS and must be installed/configured separately on an authorized sensor. The application imports EVE JSON. A common Linux path is `/var/log/suricata/eve.json`, but the actual path depends on configuration.
-
-For operational use:
-- Feed Suricata from a documented SPAN/TAP sensor.
-- Enable required EVE event types.
-- Configure log rotation and disk monitoring.
-- Restrict log access.
-- Add ingestion checkpoints and duplicate handling.
-- Store sensor ID, event and ingestion timestamps, signature, severity, endpoints, and flow identifiers where available.
-- Synchronize sensor clocks.
-
-The application does not install, update, or manage the Suricata service.
-
-## 12. Database, testing and validation
-
-SQLite is initialized at `data/network_security.db` and stores devices, allow-list entries, access events, security events, traffic samples, and bandwidth policies. Generated databases must not be committed to GitHub.
-
-For multi-user operation, consider PostgreSQL, schema migrations, encrypted backups, restricted DB access, retention schedules, and tested restore procedures.
-
-Run tests:
+First identify the interfaces:
 
 ```bash
-python -m unittest discover -s tests -v
+nmcli -f DEVICE,TYPE,STATE,CONNECTION device status
+iw dev
+```
+
+For the current topology, `wlan1` is the upstream Wi-Fi client and `wlan0` is the AP. Verify the names rather than assuming they never change.
+
+Connect the upstream adapter to a network you are allowed to share:
+
+```bash
+nmcli device wifi list ifname wlan1
+nmcli device wifi connect "YOUR_UPSTREAM_WIFI" password "YOUR_WIFI_PASSWORD" ifname wlan1
+```
+
+Create the lab hotspot on the second adapter (use a new strong password):
+
+```bash
+sudo nmcli device wifi hotspot \
+  ifname wlan0 \
+  ssid "University-Network-Lab" \
+  password "REPLACE_WITH_A_STRONG_LAB_PASSWORD"
+```
+
+Verify:
+
+```bash
+nmcli connection show --active
+ip -4 addr show wlan0
+ip route
+sysctl net.ipv4.ip_forward
+ping -c 4 1.1.1.1
+```
+
+NetworkManager's shared mode normally configures the hotspot subnet, DHCP, forwarding, and NAT. Do not add manual NAT/firewall rules until the route and current nftables rules have been inspected. Avoid `nft flush ruleset`, `iptables -F`, or broad qdisc deletion commands.
+
+Connect only authorized test devices to `University-Network-Lab`. On Kali, check the assigned clients:
+
+```bash
+ip neigh show dev wlan0
+sudo cat /var/lib/NetworkManager/dnsmasq-wlan0.leases
+```
+
+The neighbor table shows recently learned IP/MAC neighbors. The DHCP lease file shows addresses assigned by the hotspot; a lease does not prove a device is currently active.
+
+## Run the dashboard
+
+```bash
+cd ~/codewithVscode/Python/NetworkSecurity/university-network-security
+source .venv/bin/activate
+streamlit run app.py --server.address 0.0.0.0 --server.port 8501
+```
+
+Open on Kali: `http://localhost:8501`
+
+Open from a device connected to the lab hotspot: `http://10.42.0.1:8501` (replace with the current `wlan0` IPv4 address if it changes).
+
+If the dashboard is reachable but the client has no Internet, local hotspot-to-dashboard connectivity is still working; troubleshoot upstream forwarding separately. Do not assume that an Internet-sharing failure is a Wi-Fi adapter failure.
+
+## Live test procedure
+
+1. Connect one phone to the lab hotspot.
+2. Open the dashboard from that phone to generate traffic.
+3. In **Devices**, select `wlan0` and choose **Refresh device inventory**. Confirm its IP and MAC against `ip neigh show dev wlan0` and the DHCP lease file.
+4. In **Live Bandwidth**, select `wlan0 · 10.42.0.0/24`, authorize capture, and run a 10-second measurement.
+5. While the measurement is running, use the phone to download a known test file or run an approved throughput test. Repeat with one device at a time to make attribution easier.
+6. Compare the measured upload/download Mbps and inspect any threshold alert under **Alerts & Reports**.
+7. Repeat with 2–5 authorized devices and record the test conditions, device IP, direction, time window, and results.
+8. In **Access Control**, demonstrate allow-list record creation/revocation, while clearly stating that it is not enforced at the AP.
+9. In **System & Policies**, demonstrate bandwidth policy validation, approval, and command preview only. Do not run the preview commands on a shared dormitory/campus network.
+
+### Packet-capture permissions
+
+Scapy capture may require elevated packet-capture permissions. Prefer granting only the required capabilities to the virtual-environment Python interpreter rather than running the entire Streamlit application as root:
+
+```bash
+PYTHON_BIN="$(readlink -f .venv/bin/python)"
+sudo setcap cap_net_raw,cap_net_admin+eip "$PYTHON_BIN"
+getcap "$PYTHON_BIN"
+```
+
+After the lab, remove those capabilities if they are no longer needed:
+
+```bash
+sudo setcap -r "$(readlink -f .venv/bin/python)"
+```
+
+If your distribution or driver does not permit capture on the AP interface, the measurement may return no client traffic. In that case, use a dedicated gateway/router with supported per-client counters rather than claiming the interface-wide measurement is per-device.
+
+## Dashboard sections
+
+- **Overview:** interfaces and recent security events.
+- **Devices:** DHCP/neighbor-based local inventory and optional bounded ARP scan.
+- **Live Bandwidth:** short-window per-client IPv4 rates and threshold alerts.
+- **Access Control:** application allow-list and decision history only.
+- **Security Monitoring:** bounded packet metadata capture and Suricata EVE import.
+- **AI Detection:** synthetic scenarios and model demonstration.
+- **Alerts & Reports:** event review, status updates, CSV export.
+- **System & Policies:** platform details, firewall preview, bandwidth policy lifecycle and command preview.
+
+## Run tests
+
+```bash
+source .venv/bin/activate
 python -m compileall -q .
+python -m unittest discover -s tests -v
 ```
 
-Unit tests do not prove live discovery, packet capture, Suricata ingestion, firewall enforcement, or traffic shaping on every OS.
+## Troubleshooting
 
-Recommended integration evidence:
+### Phone says “Connected, no Internet”
 
-| Test | Evidence |
-|---|---|
-| Discovery | Compare observed devices with authorized lab inventory |
-| Packet capture | Packet count, drops, metadata correctness |
-| Suricata | Event count, deduplication, ingestion delay |
-| Access enforcement | Controller/firewall read-back and test-client result |
-| Bandwidth | Before/after throughput, configured rate, verified rollback |
-| Failure recovery | Behavior with API/agent offline and rollback failure |
-| Security | Authentication, roles, audit, secrets, exposure review |
+This message does not by itself mean the hotspot is broken. First try `http://10.42.0.1:8501`. If that opens, local Wi-Fi connectivity works. Then test the upstream route from Kali and check whether the dormitory network allows sharing. A VPN interface can also change routing; inspect `ip route` and `ip rule` before changing anything.
 
-Record versions, topology, conditions, results, and limitations.
+### Phone cannot open the dashboard
 
-## 13. Security and operational safety
-
-- Only scan, capture, or manage networks/devices you own or have explicit written permission to test.
-- Use an isolated lab before any pilot.
-- Do not scan a university production network without authorization.
-- Protect metadata and exported reports; define retention.
-- Never commit secrets, tokens, credentials, private keys, live databases, or real monitoring data.
-- MAC addresses can be spoofed and are not strong authentication.
-- Do not expose the Streamlit development server directly to the public Internet.
-- Add authentication, authorization, HTTPS, secure sessions, and network restrictions before multi-user deployment.
-- Never accept arbitrary shell commands from dashboard input.
-- Keep privileged operations in a constrained gateway agent or supported vendor API.
-- Require approval, verify applied state, and maintain tested rollback.
-- Preserve a separate management path to avoid administrator lockout.
-- Follow institutional policy, privacy requirements, and applicable law.
-
-## 14. Troubleshooting
-
-**Streamlit not found:**
 ```bash
-python -m pip install -r requirements.txt
-python -m streamlit run app.py
+ip -4 addr show wlan0
+ss -ltnp | grep 8501
 ```
 
-**Wrong project directory:**
+Ensure Streamlit listens on `0.0.0.0:8501`, the phone is connected to the lab SSID, and the URL uses the AP-side IP, not the upstream Wi-Fi IP.
+
+### Device not listed
+
+Generate traffic from the phone, then run:
+
 ```bash
-pwd
-ls
-```
-Run from the folder containing `app.py`.
-
-**PowerShell activation blocked:**
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\.venv\Scripts\Activate.ps1
+ip neigh show dev wlan0
+sudo cat /var/lib/NetworkManager/dnsmasq-wlan0.leases
 ```
 
-**Scapy capture fails:** check interface, Npcap on Windows, capture permissions, and authorized scope. Prefer a separate sensor process over running the full dashboard as root.
+Client isolation, randomized MAC addresses, stale leases, and driver behavior can affect discovery. The application inventory is not a complete Wi-Fi association database.
 
-**Bandwidth policy saves but speed does not change:** expected; the current feature is preview-only.
+## Security and privacy
 
-**Windows laptop cannot throttle another client:** it is not automatically the gateway. Use the actual router/firewall QoS integration or inline gateway.
+- Use only networks and devices you own or are explicitly authorized to monitor.
+- Use a unique hotspot password and do not commit credentials, `.env` secrets, packet captures, or database files.
+- The application stores packet metadata and measurement summaries, not packet payloads.
+- Do not collect traffic from unrelated dormitory users. Restrict capture to your own lab interface and test devices.
+- MAC addresses can be randomized and are not strong identity credentials.
+- Back up the SQLite database before upgrades. Schema updates add columns/tables without deleting existing records.
 
-**Suricata alerts not imported:** verify Suricata is running, EVE path is correct/readable, and alert output is enabled.
+## Known limitations / next engineering milestones
 
-## 15. Limitations and future work
+1. Per-client bandwidth is a short-window packet observation, not a continuous accounting service; validate it against the chosen adapter/driver and a known traffic generator.
+2. The threshold alert is a configurable operational signal, not proof of malicious behavior. Add persistence across multiple windows and suppression/cooldown before operational use.
+3. AI detection is synthetic-data demonstration only; it needs representative labeled data and measured false-positive/false-negative rates.
+4. Suricata must be separately installed, configured, and permissioned.
+5. Application allow-list is not Wi-Fi admission control. Real enforcement needs an AP/controller integration or gateway firewall design.
+6. Bandwidth policy is preview-only. Actual shaping needs a dedicated gateway, NAT-aware classification, separate upload/download handling, preservation of existing qdiscs, and tested rollback. It is intentionally not enabled in this build.
+7. Add authentication, role-based access control, audit logging, and a production database before any shared deployment.
 
-Current limitations:
-1. Academic prototype, not production NAC/IDS.
-2. MAC allow-list is application-level only.
-3. Hotspot/DHCP management is not automated.
-4. Firewall previews are not applied.
-5. Windows firewall adapter is inspection-oriented.
-6. Discovery/capture depend on OS support and privileges.
-7. Suricata is separately installed/configured.
-8. Isolation Forest baseline uses synthetic data.
-9. Bandwidth module does not execute `tc` or Windows QoS commands.
-10. Windows host cannot shape arbitrary clients unless it is the gateway or uses gateway integration.
-11. Production authentication, RBAC, gateway agent, vendor connectors, and HA are not included.
+## License
 
-Future work:
-- Authentication, MFA, RBAC.
-- PostgreSQL and migrations.
-- Read-only DHCP/RADIUS/switch/AP/firewall connectors.
-- Suricata sensor and event streaming.
-- Vendor-supported firewall/controller integration.
-- Constrained gateway agent.
-- Verified Linux `tc` and router QoS enforcement.
-- Policy expiry, idempotency, conflict detection, rollback verification.
-- Labeled datasets and formal model evaluation.
-- Retention, audit, alert tuning, runbooks, staging integration tests.
-
-## 16. Contributing and license
-
-Contributions:
-1. Fork the repository.
-2. Create a feature branch.
-3. Make a focused change.
-4. Run unit and relevant integration tests.
-5. Update documentation and label preview-only versus enforced behavior.
-6. Submit a pull request with test evidence.
-
-Do not submit secrets or private network data.
-
-No license is currently specified. Unless a license is added, all rights remain with the copyright holder. If publishing as open source, select a license and add a `LICENSE` file before inviting reuse.
+Add the license selected by the project owner before public distribution.

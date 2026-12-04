@@ -30,4 +30,5 @@ def scan_network(network_cidr, interface, timeout=3):
     answered, _ = srp(packet, iface=interface, timeout=timeout, retry=1, verbose=False)
     now = datetime.now(timezone.utc).isoformat()
     return [{"ip": r.psrc, "mac": r.hwsrc.lower(), "interface": interface,
-             "state": "REACHABLE", "discovered_at": now} for _, r in answered]
+             "state": "REACHABLE", "hostname": "", "source": "Active ARP scan",
+             "lease_expires": "", "discovered_at": now} for _, r in answered]
