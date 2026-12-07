@@ -8,13 +8,25 @@ A Python/Streamlit prototype for an **authorized, small network lab**. The curre
 
 | Area | Current behavior |
 |---|---|
-| Device inventory | Linux neighbor table + current NetworkManager DHCP leases; Windows ARP table |
+| Device inventory | Linux neighbor table + current NetworkManager DHCP leases; Windows ARP table. Merged with live Wi-Fi stations so only associated MACs show as *Connected*; FAILED/INCOMPLETE entries and bare leases never do |
 | Active discovery | Optional Scapy ARP scan, private IPv4 subnets up to 256 addresses |
-| Per-device bandwidth | Bounded 3–30 second IPv4 packet-metadata measurement on a selected interface; upload/download estimates by client IP |
+| Per-device speed (live) | Wi-Fi station counters from `iw dev <ap> station dump`: per-client upload/download Mbps, signal strength, refreshed every 2 s (Linux + `iw` + AP-mode interface) |
+| Persistent usage history | `wifi_client_usage` table: per-client cumulative upload/download, connected/disconnected state, first/last seen. Survives disconnects and dashboard restarts; counts only bytes observed since monitoring began |
+| Background collector | `python -m monitoring.collector --interface wlan0` (or the **Start collector** button on Live Bandwidth) samples station counters every ~3 s with no browser open, stores a time series (7-day retention), and raises a *Sustained high bandwidth* alert only after several consecutive samples above a threshold. No root needed |
+| Usage history views | Per-device speed charts (15 min to 7 days), top talkers, daily usage per local day, from the collector's time series |
+| Health check | Overview panel: AP mode, upstream route, `ip_forward`, Internet ping, DNS, collector state, capture privilege. Read-only; cached 15 s |
+| Device labels and new-device alert | Name/owner per MAC, randomized-MAC badge, add to allow-list from the Devices tab, one *New Wi-Fi client* event the first time an unlisted MAC joins |
+| AI detection evaluation | Runs jittered samples of each built-in scenario through rules + Isolation Forest and reports detection rate / false-positive rate / precision. Measured against the project's own simulated scenarios only |
+| Per-device usage baseline | Learns each device's normal Mbps from collector data (per-minute, robust z-score) and flags usage far above that device's own normal, with a plain-language reason; needs the collector and ~30 min of history. The collector scans once a minute (disable with `--no-baseline`) |
+| Alert review | Summary cards + hourly timeline, grouping of repeats, bulk acknowledge/close, alert detail, true/false-positive marking with per-source false-alarm share, simulation-data cleanup, printable HTML report |
+| Security Monitoring | Packet-metadata summaries (protocols, top destinations, per-client), capture-privilege check, Suricata status + de-duplicated EVE import, 7-day / 50,000-row retention |
+| System | Feature status derived from the machine's real state, database overview, backup, guarded clearing of monitoring data (backup first, allow-list/labels/usage totals untouched) |
+| Per-device bandwidth (capture) | Bounded 3–30 second IPv4 packet-metadata measurement on a selected interface; upload/download estimates by client IP |
 | Threshold alerts | Creates an alert record when a measured upload or download rate reaches the configured threshold in that window |
 | Packet monitoring | Bounded IPv4 metadata capture; no payload storage |
 | Access control | Application allow-list and decision history only; does not block a Wi-Fi client |
-| AI detection | Synthetic scenarios and synthetic Isolation Forest baseline; not validated against real university traffic |
+| AI detection | Synthetic scenarios (`source = simulation`) and features derived from captured metadata (`source = live-capture`, uncalibrated) against a synthetic Isolation Forest baseline; not validated against real university traffic |
+| Reports | Alerts CSV (filter by source/severity) and a period report (1 h–7 d) as a ZIP of CSVs + summary: devices, Wi-Fi usage, bandwidth samples, security events, allow-list decisions |
 | Suricata | Imports alert events from an existing EVE JSON file; Suricata is installed/configured separately |
 | Bandwidth policy | Validate, approve, preview, cancel/rollback the database record; no OS traffic-shaping command is applied |
 | Firewall | nftables ruleset preview only; does not change the host firewall |
@@ -164,20 +176,36 @@ If your distribution or driver does not permit capture on the AP interface, the 
 
 - **Overview:** interfaces and recent security events.
 - **Devices:** DHCP/neighbor-based local inventory and optional bounded ARP scan.
-- **Live Bandwidth:** short-window per-client IPv4 rates and threshold alerts.
+- **Live Bandwidth:** aggregate interface rate graph, per-device speed/signal/cumulative usage, usage history, and a bounded per-client packet measurement with threshold alerts.
 - **Access Control:** application allow-list and decision history only.
 - **Security Monitoring:** bounded packet metadata capture and Suricata EVE import.
-- **AI Detection:** synthetic scenarios and model demonstration.
-- **Alerts & Reports:** event review, status updates, CSV export.
-- **System & Policies:** platform details, firewall preview, bandwidth policy lifecycle and command preview.
+- **AI Detection:** synthetic scenarios and live-capture feature analysis, each labeled by source.
+- **Alerts & Reports:** event review, status updates, CSV export, period report download.
+- **System & Policies:** feature status table (live / record-only / preview / not verified), platform details, firewall preview, bandwidth policy lifecycle and command preview.
 
 ## Run tests
 
 ```bash
 source .venv/bin/activate
-python -m compileall -q .
+python -m compileall -q app.py adapters core detector discovery monitoring tests
 python -m unittest discover -s tests -v
 ```
+
+## Verification status
+
+| Area | Verified how | Status |
+|---|---|---|
+| Station-dump and neighbor parsing, rate calculation, counter reset | Unit tests with recorded `iw` / `ip neigh` output | Passed |
+| Usage accumulation, disconnect, reconnect with restarted counters, restart persistence | Unit tests + full Streamlit run (`AppTest`) with simulated station data | Passed |
+| Migration of an existing database (rows preserved, new table added) | Run on a copy of the project database | Passed |
+| Inventory classification, reports, threshold alerts, live-capture features | Unit tests | Passed |
+| Collector (samples, deltas, heartbeat, stop), sustained-rate alert, time-series queries, labels, health-check logic | Unit tests + collector run/stop as a real process + Streamlit `AppTest` with simulated stations | Passed |
+| Evaluation, baseline, alert review, HTML report, Suricata dedupe/status, packet summaries, DB backup/clear | Unit tests + Streamlit `AppTest` clicking each control with simulated data | Passed |
+| Same features against the real hotspot, a real Suricata and real capture | **Not yet run** - use cases AI-03..AI-05, ALR-01..ALR-04, SEC-01..SEC-04, SYS-01..SYS-02 in `LAB_TEST_PLAN.md` | Pending |
+| Health checks, collector and charts against the real hotspot | **Not yet run** - use cases COL-01..COL-05, HLT-01, DEV-01..DEV-03 in `LAB_TEST_PLAN.md` | Pending |
+| Real hotspot with a real phone (IP/MAC mapping, live rates, reconnect) | **Not yet run** - use cases USE-01..USE-05 in `LAB_TEST_PLAN.md` | Pending |
+| AP-level blocking, firewall enforcement, traffic shaping | Not implemented; preview only | Not verified |
+| Live Suricata pipeline, AI on real traffic | Needs lab setup / labeled data | Pending |
 
 ## Troubleshooting
 
@@ -216,6 +244,7 @@ Client isolation, randomized MAC addresses, stale leases, and driver behavior ca
 
 ## Known limitations / next engineering milestones
 
+0. Usage totals count only bytes observed while this app was sampling. If the dashboard is closed, traffic during that time is not recovered, and a client that disconnects and reconnects between two samples can lose up to one sampling interval of traffic.
 1. Per-client bandwidth is a short-window packet observation, not a continuous accounting service; validate it against the chosen adapter/driver and a known traffic generator.
 2. The threshold alert is a configurable operational signal, not proof of malicious behavior. Add persistence across multiple windows and suppression/cooldown before operational use.
 3. AI detection is synthetic-data demonstration only; it needs representative labeled data and measured false-positive/false-negative rates.

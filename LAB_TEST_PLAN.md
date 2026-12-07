@@ -27,6 +27,36 @@ Validate the prototype using only the owner's Kali laptop, its authorized upstre
 | AI-01 | Synthetic detection | Run each built-in scenario | Event is recorded; clearly labeled as simulation |
 | ACL-01 | Allow-list workflow | Add/check/revoke a test MAC | Application records update; no claim of AP blocking |
 | POL-01 | Bandwidth policy | Create, approve, preview, cancel a policy | Policy lifecycle updates; actual speed remains unchanged |
+| USE-01 | Station mapping | Connect one phone, generate traffic, open Live Bandwidth | Row shows the phone's MAC, current IP, hostname (if leased), signal |
+| USE-02 | Per-device vs aggregate | With only that phone active, compare per-device Mbps with aggregate Mbps | Values track each other closely (background traffic and window timing can differ slightly) |
+| USE-03 | Cumulative usage | Download a known-size file (e.g. 50 MB) on the phone | Total download rises by about that size (plus protocol overhead) |
+| USE-04 | Disconnect / reconnect | Turn Wi-Fi off on the phone, then on; transfer more data | Status goes Disconnected then Connected; total keeps increasing, not reset |
+| USE-05 | Restart persistence | Stop and restart Streamlit | Totals and first-seen are unchanged |
+| COL-01 | Collector runs without the browser | Click **Start collector**, close every dashboard tab, use the phone for 2 minutes, reopen the dashboard | Collector shows *Running*; usage history has samples covering the closed period |
+| COL-02 | Collector accuracy | Download a known-size file (e.g. 50 MB) with the collector running | Top talkers / daily usage rise by about that size |
+| COL-03 | Collector stop | Click **Stop collector** | Status becomes *Stopped*; no new samples appear |
+| COL-04 | Sustained alert | Run `python -m monitoring.collector --interface wlan0 --alert-mbps 2 --alert-samples 3`, then stream a video | One *Sustained high bandwidth* event, no repeats inside 5 minutes |
+| COL-05 | Per-device charts | Use two phones differently | Each device has its own line; labels match |
+| HLT-01 | Health check | Turn off the upstream Wi-Fi, then re-check | Upstream/Internet/DNS rows turn failing; they recover after reconnecting |
+| DEV-01 | New-device alert | Join with a phone that is not in the allow-list | One *New Wi-Fi client* MEDIUM event; Overview shows the unlisted-device warning |
+| DEV-02 | Label and allow-list | Name the phone and add it to the allow-list | Name shows on every tab; warning disappears; the phone is **not** blocked or admitted differently (record only) |
+| DEV-03 | Randomized MAC | Toggle the phone's private-address setting for this Wi-Fi network and reconnect | New MAC appears with *Randomized (private)*; the old one shows disconnected |
+| AI-03 | Evaluation | AI Detection -> Run evaluation | Attack detection near 100%, false-positive rate low; rows PASS. Remember this is simulated data |
+| AI-04 | Usage baseline learns | Keep the collector running with the phone idle/light for 40+ minutes | State moves from *Learning* to *Normal* |
+| AI-05 | Usage baseline flags | After AI-04, stream a video or run a speed test for 5+ minutes | State *Above normal* with a reason such as "averaged X Mbps; usual level Y"; one alert, none repeated within 30 minutes |
+| ALR-01 | Alert summary | Generate a few alerts, open Alerts & Reports | Cards and hourly chart match the table; INFO rows hidden by default |
+| ALR-02 | Grouping and bulk actions | Tick group repeated alerts; Acknowledge all shown | Repeats collapse with a count; statuses change only for the shown alerts |
+| ALR-03 | Demo cleanup | Run simulation scenarios, then Close / Delete simulation events | Only `simulation` events are affected; real alerts remain |
+| ALR-04 | Printable report | Download the HTML report, open it, print to PDF | Totals match the dashboard; health, devices, top users, alerts and limitations are present |
+| SEC-01 | Capture privilege | Start the dashboard without sudo/setcap | Warning shown, capture button disabled; after setcap it works |
+| SEC-02 | Packet summary | Capture 100 packets while the phone browses | Protocol chart and top destinations appear; per-client list shows the phone's IP |
+| SEC-03 | Suricata status | Open Security Monitoring with and without Suricata installed / EVE readable | Metrics and advice match reality |
+| SEC-04 | Import de-duplication | Import the same EVE file twice | Second import reports 0 new, N skipped |
+| SYS-01 | Feature status | Start/stop the collector | The collector row changes between Live and Not running |
+| SYS-02 | Backup and clear | Back up, then clear packet metadata | Backup file appears in `data/backups/`; devices, labels, allow-list and usage totals are unchanged |
+| INV-01 | Inventory accuracy | Compare Devices page with `iw dev wlan0 station dump` | Only associated MACs are *Connected*; stale/FAILED/lease-only rows are not |
+| RPT-01 | Report | Download the 1 h report after the tests | Summary totals match the usage table; ZIP contains all CSV files |
+| AI-02 | Live-capture features | Capture metadata, then Analyze captured traffic | Events appear with source `live-capture`; remember the baseline is synthetic, so ordinary heavy transfers can be flagged |
 
 ## Record results
 

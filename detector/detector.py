@@ -23,13 +23,25 @@ def train_baseline(seed=42, samples=600):
     return MODEL_PATH
 
 
+_cache = {"mtime": None, "bundle": None}
+
+
+def _load_bundle():
+    """Load the model once and reload only if the file changes."""
+    mtime = MODEL_PATH.stat().st_mtime
+    if _cache["mtime"] != mtime:
+        _cache["bundle"] = joblib.load(MODEL_PATH)
+        _cache["mtime"] = mtime
+    return _cache["bundle"]
+
+
 def analyze_features(features, train_if_missing=True):
     rules = evaluate_rules(features)
     model_result = None
     if not MODEL_PATH.exists() and train_if_missing:
         train_baseline()
     if MODEL_PATH.exists():
-        bundle = joblib.load(MODEL_PATH)
+        bundle = _load_bundle()
         row = np.array([[float(features.get(k, 0)) for k in bundle["features"]]])
         prediction = int(bundle["model"].predict(row)[0])
         score = float(-bundle["model"].score_samples(row)[0])
