@@ -7,6 +7,9 @@ dashboard, so usage is counted whether or not a browser is open.
 
 Needs no root (the same read the dashboard does). Stop with Ctrl+C or from the
 dashboard. Data goes to the project database.
+
+It also watches DNS / TLS-SNI lookups for suspicious (phishing-like) domains; see
+monitoring/dns_monitor.py. Use --dns-source off to disable that part.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from core.database import (
     save_security_event, upsert_collector_status,
 )
 from detector.baseline import scan_devices, record_anomalies
+from monitoring.dns_monitor import DEFAULT_LOG, SOURCES, DnsMonitor, housekeeping, report_status
 from monitoring.rate_alerts import SustainedRateDetector
 from monitoring.sampler import sample_stations
 
@@ -64,8 +68,12 @@ def baseline_scan(interface):
 
 
 def run(interface, interval=3.0, alert_mbps=20.0, alert_samples=5, retention_days=7, max_loops=None,
-        baseline=True):
+        baseline=True, dns_source="auto", dns_log=DEFAULT_LOG, dns_alert_score=45):
     initialize_database()
+    dns = DnsMonitor(dns_source, interface, dns_log, alert_min_score=dns_alert_score)
+    dns_started = _now()
+    dns.start()
+    report_status(dns, interface, interval, started_at=dns_started)
     detector = SustainedRateDetector(alert_mbps, alert_samples)
     stop = {"flag": False}
 
@@ -90,9 +98,15 @@ def run(interface, interval=3.0, alert_mbps=20.0, alert_samples=5, retention_day
                 baseline_scan(interface)
             except Exception as exc:
                 error = error or f"baseline scan: {type(exc).__name__}: {exc}"
+        try:
+            dns.poll()
+            report_status(dns, interface, interval)
+        except Exception as exc:
+            error = error or f"dns monitor: {type(exc).__name__}: {exc}"
         if started - last_prune > 3600:
             try:
                 prune_wifi_usage_samples(retention_days)
+                housekeeping()
             except Exception:
                 pass
             last_prune = started
@@ -101,7 +115,9 @@ def run(interface, interval=3.0, alert_mbps=20.0, alert_samples=5, retention_day
         if max_loops is not None and loops >= max_loops:
             break
         time.sleep(max(0.2, interval - (time.monotonic() - started)))
+    dns.stop()
     upsert_collector_status(NAME, pid=0, heartbeat_at=_now())
+    upsert_collector_status("dns", pid=0, heartbeat_at=_now())
 
 
 def main():
@@ -113,9 +129,15 @@ def main():
     parser.add_argument("--retention-days", type=int, default=7)
     parser.add_argument("--no-baseline", action="store_true",
                         help="disable the per-device 'usage above normal' scan (runs once a minute)")
+    parser.add_argument("--dns-source", choices=SOURCES, default="auto",
+                        help="how to watch DNS/SNI lookups for suspicious domains: scapy (needs CAP_NET_RAW), "
+                             "log (dnsmasq query log), both, off, or auto (scapy if allowed, else log)")
+    parser.add_argument("--dns-log", default=DEFAULT_LOG, help="dnsmasq query log file for the log sensor")
+    parser.add_argument("--dns-alert-score", type=int, default=45, help="score (0-100) that raises an alert")
     args = parser.parse_args()
     run(args.interface, args.interval, args.alert_mbps, args.alert_samples, args.retention_days,
-        baseline=not args.no_baseline)
+        baseline=not args.no_baseline, dns_source=args.dns_source, dns_log=args.dns_log,
+        dns_alert_score=args.dns_alert_score)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ A Python/Streamlit prototype for an **authorized, small network lab**. The curre
 | AI detection evaluation | Runs jittered samples of each built-in scenario through rules + Isolation Forest and reports detection rate / false-positive rate / precision. Measured against the project's own simulated scenarios only |
 | Per-device usage baseline | Learns each device's normal Mbps from collector data (per-minute, robust z-score) and flags usage far above that device's own normal, with a plain-language reason; needs the collector and ~30 min of history. The collector scans once a minute (disable with `--no-baseline`) |
 | Alert review | Summary cards + hourly timeline, grouping of repeats, bulk acknowledge/close, alert detail, true/false-positive marking with per-source false-alarm share, simulation-data cleanup, printable HTML report |
+| Phishing / suspicious-domain monitor | The collector watches DNS lookups and TLS server names from Wi-Fi clients (Scapy sensor, or the hotspot's dnsmasq query log), scores each new domain (offline blocklists in `data/blocklists/` + look-alike/keyword/TLD/random-name heuristics) and raises a `dns-monitor` alert at score 45+. Also a link checker that never opens the link. It sees that a device **contacted** a domain, not that a link was **sent**, and not page content (see *Phishing monitor* below) |
 | Security Monitoring | Packet-metadata summaries (protocols, top destinations, per-client), capture-privilege check, Suricata status + de-duplicated EVE import, 7-day / 50,000-row retention |
 | System | Feature status derived from the machine's real state, database overview, backup, guarded clearing of monitoring data (backup first, allow-list/labels/usage totals untouched) |
 | Per-device bandwidth (capture) | Bounded 3–30 second IPv4 packet-metadata measurement on a selected interface; upload/download estimates by client IP |
@@ -178,10 +179,33 @@ If your distribution or driver does not permit capture on the AP interface, the 
 - **Devices:** DHCP/neighbor-based local inventory and optional bounded ARP scan.
 - **Live Bandwidth:** aggregate interface rate graph, per-device speed/signal/cumulative usage, usage history, and a bounded per-client packet measurement with threshold alerts.
 - **Access Control:** application allow-list and decision history only.
-- **Security Monitoring:** bounded packet metadata capture and Suricata EVE import.
+- **Security Monitoring:** phishing / suspicious-domain monitor and link checker, bounded packet metadata capture and Suricata EVE import.
 - **AI Detection:** synthetic scenarios and live-capture feature analysis, each labeled by source.
 - **Alerts & Reports:** event review, status updates, CSV export, period report download.
 - **System & Policies:** feature status table (live / record-only / preview / not verified), platform details, firewall preview, bandwidth policy lifecycle and command preview.
+
+## Phishing monitor (suspicious domains)
+
+**What it can and cannot do.** Chat apps and TLS are encrypted, so a network sensor cannot see a link being *sent*, whether it came from another phone on the hotspot or from outside. It can see when a phone *looks up* the link's domain (DNS) or connects to it (TLS server name, SNI). The monitor scores that domain name and raises an alert such as "Aye's phone made a DNS lookup for paypal-secure-login.xyz. Score 78/100: ...". The alert says a suspicious domain was contacted; it does not say who sent the link, and it cannot see the page or anything typed.
+
+**Blind spots (say these in a presentation):** Android *Private DNS* and browser DNS-over-HTTPS hide lookups (SNI still works unless the browser uses ECH); VPNs and mobile data bypass the hotspot; QUIC/HTTP3 hides SNI; a link opened on another device is never seen; a brand-new domain on no list is only caught by heuristics; phishing hosted on a big trusted site (a normal Google Docs/Forms page, for example) is not caught by domain scoring.
+
+**Scoring.** 0-100. 30+ is stored, 45+ (MEDIUM) raises an alert, 70+ is HIGH, a blocklist match is 95. Layers: blocklist match; brand look-alikes (`faceb00k`, `paypa1`, misspellings, brand in a subdomain such as `paypal.com.evil.top`, brand pages on free hosting); punycode/non-Latin characters; scam words (`login`, `verify`, `secure` ...); often-abused TLDs; random-looking names; raw IPs; optional domain age (link checker only, via RDAP, needs internet). Common names that are also ordinary words (`apple`, `zoom`) need extra evidence. Scores are clues, not proof: expect some false alarms and misses. Add domains you trust to the allow-list (Security Monitoring > *Mark a domain as safe*).
+
+**Files you control**
+
+| File | Purpose |
+|---|---|
+| `data/blocklists/*.txt` | Feed files: plain domains, hosts files, URL lists, OpenPhish/URLhaus/PhishTank exports. Reloaded automatically; nothing is downloaded by the project |
+| `data/blocklists/lab_test.txt` | Safe test domains on the reserved `.test` TLD for demos |
+| `data/brands.txt` | Extra names to protect (your university, local banks) with their official domains |
+
+**Turn the sensor on** (the collector starts it; `--dns-source auto|scapy|log|both|off`):
+
+1. *Scapy sensor* (DNS + TLS names): needs capture permission, the same `setcap` as packet capture (see above).
+2. *dnsmasq log* (no root for the collector): `sudo mkdir -p /etc/NetworkManager/dnsmasq-shared.d`, write `log-queries` and `log-facility=/var/log/dnsmasq-hotspot.log` into `/etc/NetworkManager/dnsmasq-shared.d/99-log-queries.conf`, create the log file, restart the hotspot connection. The dashboard shows the exact commands under *Setup*. A DNS log records which sites each phone looks up: use it only on your lab network, tell the people connecting, and delete the log afterwards.
+
+**Safe demo:** open `http://phish-test.lab.test` in a phone browser on the hotspot. The page cannot load (`.test` never exists) but the lookup matches `lab_test.txt`, so a HIGH `dns-monitor` alert appears. The dashboard also has a *simulated lookup* button (source `simulation`) that needs no phone.
 
 ## Run tests
 
@@ -252,6 +276,7 @@ Client isolation, randomized MAC addresses, stale leases, and driver behavior ca
 5. Application allow-list is not Wi-Fi admission control. Real enforcement needs an AP/controller integration or gateway firewall design.
 6. Bandwidth policy is preview-only. Actual shaping needs a dedicated gateway, NAT-aware classification, separate upload/download handling, preservation of existing qdiscs, and tested rollback. It is intentionally not enabled in this build.
 7. Add authentication, role-based access control, audit logging, and a production database before any shared deployment.
+8. The phishing monitor has been tested with unit tests, real packets on the loopback interface and a real collector process reading a dnsmasq-format log. It has not yet been run against a real phone on the hotspot, and the NetworkManager dnsmasq-logging recipe is untested on real hardware. It never blocks anything; a DNS sinkhole would be enforcement and belongs with Access Control.
 
 ## License
 

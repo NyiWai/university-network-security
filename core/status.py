@@ -6,9 +6,12 @@ import shutil
 
 
 def gather_environment(collector_running=False, capture_privilege=False, model_exists=False,
-                       suricata=None, which=shutil.which, importable=lambda m: importlib.util.find_spec(m) is not None):
+                       suricata=None, dns_sensor=None, which=shutil.which, importable=lambda m: importlib.util.find_spec(m) is not None):
     suricata = suricata or {}
+    dns_sensor = dns_sensor or {}
     return {
+        "dns_state": dns_sensor.get("state", "Not running"), "dns_method": dns_sensor.get("method", ""),
+        "dns_detail": dns_sensor.get("detail", ""),
         "iw": bool(which("iw")), "nft": bool(which("nft")), "tc": bool(which("tc")),
         "scapy": importable("scapy"), "collector_running": collector_running,
         "capture_privilege": capture_privilege, "model_exists": model_exists,
@@ -37,6 +40,11 @@ def feature_status(env):
         row("Suricata import", "Ready" if env["suricata_installed"] and env["eve_readable"] else "Unavailable",
             "imports alerts from an existing EVE file" if env["suricata_installed"] and env["eve_readable"]
             else ("Suricata not installed" if not env["suricata_installed"] else "EVE file missing or not readable")),
+        row("Phishing / suspicious-domain monitor", env.get("dns_state", "Not running"),
+            {"Live": f"watching DNS/TLS names via {env.get('dns_method')}; scores domains, alerts on likely phishing",
+             "Unavailable": "no sensor could start: " + (env.get("dns_detail") or "see Security Monitoring > Setup"),
+             }.get(env.get("dns_state", "Not running"),
+                   "needs the background collector; the link checker works without it")),
         row("AI detection (rules + Isolation Forest)", "Ready",
             "model file present" if env["model_exists"] else "model is trained on first use"),
         row("Usage baseline (per device)", "Live" if env["collector_running"] else "Not running",

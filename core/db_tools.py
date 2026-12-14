@@ -14,6 +14,7 @@ CLEARABLE = {
     "bandwidth_samples": ("bandwidth_samples",),
     "wifi_usage_samples": ("wifi_usage_samples",),
     "access_events": ("access_events",),
+    "dns_observations": ("dns_observations",),
 }
 
 

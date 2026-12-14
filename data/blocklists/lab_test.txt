@@ -1,0 +1,8 @@
+# Lab test domains for demonstrating the phishing monitor safely.
+# ".test" is a reserved name that can never point to a real website, so
+# looking these up is harmless. The monitor sees the DNS lookup even though
+# the page itself will not load.
+#
+# Demo: open  http://phish-test.lab.test  in a phone browser on the hotspot.
+phish-test.lab.test
+login-verify-demo.lab.test

@@ -184,6 +184,30 @@ def initialize_database():
             note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS domain_allowlist (
+            domain TEXT PRIMARY KEY,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS dns_observations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_ip TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            registrable TEXT NOT NULL DEFAULT '',
+            mac TEXT NOT NULL DEFAULT '',
+            hostname TEXT NOT NULL DEFAULT '',
+            score INTEGER NOT NULL DEFAULT 0,
+            severity TEXT NOT NULL DEFAULT 'LOW',
+            reasons_json TEXT NOT NULL DEFAULT '[]',
+            method TEXT NOT NULL DEFAULT 'dns',
+            blocklisted INTEGER NOT NULL DEFAULT 0,
+            hits INTEGER NOT NULL DEFAULT 1,
+            first_seen TEXT NOT NULL,
+            last_seen TEXT NOT NULL,
+            last_alert_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(client_ip, domain)
+        );
+        CREATE INDEX IF NOT EXISTS idx_dns_obs_last_seen ON dns_observations(last_seen);
         CREATE TABLE IF NOT EXISTS collector_status (
             name TEXT PRIMARY KEY,
             pid INTEGER NOT NULL DEFAULT 0,
@@ -609,3 +633,100 @@ def prune_traffic_samples(days=7, max_rows=50000):
                                  (SELECT id FROM traffic_samples ORDER BY id DESC LIMIT ?)""",
                               (int(max_rows),)).rowcount
         return removed
+
+
+# ---- phishing / malicious-domain monitor ------------------------------------------------
+
+def add_domain_allow(domain, note=""):
+    domain = (domain or "").strip().lower().strip(".")
+    if not domain or "." not in domain or " " in domain or "/" in domain:
+        raise ValueError("Enter a domain name such as example.edu")
+    with get_connection() as db:
+        db.execute("""INSERT INTO domain_allowlist(domain, note) VALUES(?,?)
+                      ON CONFLICT(domain) DO UPDATE SET note=excluded.note""", (domain, (note or "").strip()))
+    return domain
+
+
+def remove_domain_allow(domain):
+    with get_connection() as db:
+        return db.execute("DELETE FROM domain_allowlist WHERE domain=?", ((domain or "").strip().lower(),)).rowcount
+
+
+def get_domain_allowlist():
+    with get_connection() as db:
+        return [dict(r) for r in db.execute("SELECT * FROM domain_allowlist ORDER BY domain")]
+
+
+def record_dns_observation(client_ip, domain, *, registrable="", mac="", hostname="", score=0, severity="LOW",
+                           reasons_json="[]", method="dns", blocklisted=False, hits=1, now=None,
+                           alert_min_score=45, cooldown_s=1800):
+    """Remember that `client_ip` looked up a suspicious `domain`.
+
+    One row per (client, domain); repeats raise `hits`. Returns True when the caller should
+    raise an alert now: the score reaches `alert_min_score` and no alert was raised for this
+    pair in the last `cooldown_s` seconds (the cooldown is stored, so it survives restarts).
+    """
+    from datetime import datetime
+    now = now or _utc_now()
+    with get_connection() as db:
+        row = db.execute("SELECT id, last_alert_at FROM dns_observations WHERE client_ip=? AND domain=?",
+                         (client_ip, domain)).fetchone()
+        alert = False
+        if score >= alert_min_score:
+            if not row or not row["last_alert_at"]:
+                alert = True
+            else:
+                try:
+                    last = datetime.fromisoformat(row["last_alert_at"])
+                    alert = (datetime.fromisoformat(now) - last).total_seconds() >= cooldown_s
+                except ValueError:
+                    alert = True
+        if row:
+            db.execute("""UPDATE dns_observations SET hits=hits+?, last_seen=?, score=?, severity=?, reasons_json=?,
+                          registrable=?, blocklisted=?, method=?,
+                          mac=CASE WHEN ?<>'' THEN ? ELSE mac END,
+                          hostname=CASE WHEN ?<>'' THEN ? ELSE hostname END,
+                          last_alert_at=CASE WHEN ? THEN ? ELSE last_alert_at END WHERE id=?""",
+                       (hits, now, score, severity, reasons_json, registrable, int(blocklisted), method,
+                        mac, mac, hostname, hostname, int(alert), now, row["id"]))
+        else:
+            db.execute("""INSERT INTO dns_observations(client_ip,domain,registrable,mac,hostname,score,severity,
+                          reasons_json,method,blocklisted,hits,first_seen,last_seen,last_alert_at)
+                          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (client_ip, domain, registrable, mac, hostname, score, severity, reasons_json, method,
+                        int(blocklisted), hits, now, now, now if alert else ""))
+        return alert
+
+
+def get_dns_observations(limit=200, min_score=0, since=None):
+    sql, args = "SELECT * FROM dns_observations WHERE score>=?", [min_score]
+    if since:
+        sql += " AND substr(last_seen,1,19)>=?"
+        args.append(since)
+    sql += " ORDER BY last_seen DESC, id DESC LIMIT ?"
+    args.append(limit)
+    with get_connection() as db:
+        return [dict(r) for r in db.execute(sql, args)]
+
+
+def delete_dns_observations_for_domain(domain):
+    with get_connection() as db:
+        return db.execute("DELETE FROM dns_observations WHERE domain=? OR domain LIKE ?",
+                          (domain, "%." + domain)).rowcount
+
+
+def prune_dns_observations(days=30):
+    with get_connection() as db:
+        return db.execute("DELETE FROM dns_observations WHERE substr(last_seen,1,19) < ?",
+                          (utc_since(days * 86400),)).rowcount
+
+
+def find_client_by_ip(ip):
+    """(mac, hostname) most recently seen using this IP in the Wi-Fi usage table, else ('','')."""
+    with get_connection() as db:
+        row = db.execute("SELECT mac, hostname FROM wifi_client_usage WHERE ip=? ORDER BY last_seen DESC LIMIT 1",
+                         (ip,)).fetchone()
+        if not row:
+            row = db.execute("SELECT mac, hostname FROM devices WHERE ip=? ORDER BY last_seen DESC LIMIT 1",
+                             (ip,)).fetchone()
+        return (row["mac"], row["hostname"] or "") if row else ("", "")

@@ -54,6 +54,15 @@ Validate the prototype using only the owner's Kali laptop, its authorized upstre
 | SEC-04 | Import de-duplication | Import the same EVE file twice | Second import reports 0 new, N skipped |
 | SYS-01 | Feature status | Start/stop the collector | The collector row changes between Live and Not running |
 | SYS-02 | Backup and clear | Back up, then clear packet metadata | Backup file appears in `data/backups/`; devices, labels, allow-list and usage totals are unchanged |
+| PHI-01 | Link checker | Security Monitoring > Link checker: check `https://paypal.com@secure-login[.]top/verify`, then `https://www.google.com` | First: *Likely phishing*, with reasons; second: *No indicators found*. Nothing is opened |
+| PHI-02 | Sensor starts | Start the collector with `--dns-source auto` (after setcap, or with the dnsmasq log enabled) | *DNS/SNI sensor* shows **Live** with the method (scapy / log); System tab row shows Live |
+| PHI-03 | Test-domain alert | On a phone connected to the hotspot, open `http://phish-test.lab.test` | Within a few seconds a HIGH *Known phishing/malicious domain* alert (source `dns-monitor`) names the phone, its IP and the domain; the page itself does not load |
+| PHI-04 | Normal browsing is quiet | Browse Google, YouTube, Facebook, a news site for 5 minutes | No `dns-monitor` alerts; any LOW rows in the recent list are explainable |
+| PHI-05 | Alert cooldown | Open the test domain five times in one minute | One alert, `Lookups` count rises; a second alert only after 30 minutes |
+| PHI-06 | Allow-list | Add the test domain to the domain allow-list, open it again | No new alert; the stored rows for it are cleared |
+| PHI-07 | Private DNS blind spot | Turn on Android *Private DNS* (or Chrome Secure DNS) and repeat PHI-03 | With the Scapy sensor the lookup may still appear via the TLS name; with the log sensor it does not. Record which. This is a known limit, not a bug |
+| PHI-08 | Real feed | Download an OpenPhish or URLhaus feed into `data/blocklists/`, reload the dashboard | Blocklist entries count rises; link checker reports *listed in <file>* for a feed URL. Do **not** open real phishing URLs; check them as text only |
+| PHI-09 | Message-sending scenario | Send the test link between two phones on the hotspot (and from a phone off the hotspot) | **No alert at send time** (expected: encrypted messages). An alert appears only when the receiving phone opens the link |
 | INV-01 | Inventory accuracy | Compare Devices page with `iw dev wlan0 station dump` | Only associated MACs are *Connected*; stale/FAILED/lease-only rows are not |
 | RPT-01 | Report | Download the 1 h report after the tests | Summary totals match the usage table; ZIP contains all CSV files |
 | AI-02 | Live-capture features | Capture metadata, then Analyze captured traffic | Events appear with source `live-capture`; remember the baseline is synthetic, so ordinary heavy transfers can be flagged |

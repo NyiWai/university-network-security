@@ -20,6 +20,7 @@ _SOURCES = {
     "bandwidth_samples": ("timestamp", "bandwidth_samples.csv"),
     "security_events": ("timestamp", "security_events.csv"),
     "access_events": ("created_at", "access_events.csv"),
+    "dns_observations": ("last_seen", "suspicious_domain_lookups.csv"),
 }
 
 
@@ -69,11 +70,14 @@ def build_summary(report, now=None):
         f"Security events: {len(events)}  by severity: {by_sev or 'none'}",
         f"Event sources: {by_source or 'none'}",
         f"Allow-list decisions: {len(data['access_events'])}",
+        f"Suspicious-domain lookups (score 30+): {len(data['dns_observations'])}"
+        f"  ({sum(1 for r in data['dns_observations'] if r['score'] >= 45)} at alert level)",
         "",
         "Notes",
         "- Usage totals are bytes observed by this application since it began monitoring each client.",
         "- Events with source 'simulation' are built-in demonstrations, not real traffic.",
         "- The allow-list is an application record; it is not enforced at the access point.",
+        "- Suspicious-domain lookups show that a device contacted a domain; they do not show who sent a link or what was typed.",
         "- Bandwidth policies and firewall rules are previews unless stated otherwise.",
     ]
     return "\n".join(lines) + "\n"

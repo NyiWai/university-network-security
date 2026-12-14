@@ -45,6 +45,8 @@ from core.database import (
     bulk_update_event_status, delete_simulation_events, prune_traffic_samples,
 )
 from monitoring.collector_control import collector_state, start_collector, stop_collector
+from dashboard.phishing_panel import render as render_phishing_panel
+from monitoring.dns_monitor import sensor_state
 from core.health import run_health_checks, upstream_interface, has_capture_privilege
 from core.database import (
     get_wifi_usage_samples, get_top_talkers, get_daily_usage, utc_since, local_day_start_utc,
@@ -536,6 +538,8 @@ with pages[3]:
         st.dataframe(pd.DataFrame(access_history), hide_index=True, use_container_width=True)
 
 with pages[4]:
+    render_phishing_panel(who)
+    st.divider()
     st.subheader("Packet metadata and IDS events")
     st.caption("Capture is opt-in and bounded. Only IPv4 metadata is stored; payload contents are not saved. "
                "Stored packet metadata is limited to 7 days / 50,000 rows.")
@@ -881,7 +885,8 @@ with pages[7]:
                "and what is not implemented.")
     env_status = gather_environment(
         collector_running=collector["running"], capture_privilege=has_capture_privilege(),
-        model_exists=MODEL_PATH.exists(), suricata=suricata_status("/var/log/suricata/eve.json"))
+        model_exists=MODEL_PATH.exists(), suricata=suricata_status("/var/log/suricata/eve.json"),
+        dns_sensor=sensor_state())
     st.dataframe(pd.DataFrame([{"Feature": r["Feature"], "State": STATE_ICON.get(r["State"], r["State"]),
                                 "Detail": r["Detail"]} for r in feature_status(env_status)]),
                  hide_index=True, use_container_width=True)
@@ -912,7 +917,8 @@ with pages[7]:
                    "touched. A backup is made first.")
         clear_labels = {"security_events": "Alerts and alert feedback", "traffic_samples": "Packet metadata",
                         "bandwidth_samples": "Per-client capture measurements",
-                        "wifi_usage_samples": "Collector time-series", "access_events": "Allow-list decision history"}
+                        "wifi_usage_samples": "Collector time-series", "access_events": "Allow-list decision history",
+                        "dns_observations": "Suspicious-domain lookups"}
         to_clear = st.multiselect("Data to clear", list(CLEARABLE), format_func=lambda k: clear_labels[k], key="clear_groups")
         typed = st.text_input("Type RESET to confirm", key="clear_confirm")
         if st.button("Back up and clear selected data", disabled=not (to_clear and typed.strip() == "RESET")):

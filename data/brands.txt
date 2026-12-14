@@ -1,0 +1,9 @@
+# Extra brands the phishing monitor should protect (optional).
+# Format:   name: extra aliases | official domains
+# Example for a university (replace with your own):
+#
+# myuniversity: myuni mu | myuniversity.edu myuniversity.ac.mm
+#
+# Add local banks / wallets / your campus portal here. A domain that looks like
+# one of these names but is not in the "official domains" list is scored as a
+# possible look-alike.
